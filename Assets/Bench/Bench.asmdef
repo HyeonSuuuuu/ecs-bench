@@ -1,0 +1,5 @@
+{
+  "name": "Bench",
+  "references": ["Unity.Entities", "Unity.Collections", "Unity.Burst", "Unity.Mathematics"],
+  "allowUnsafeCode": true
+}

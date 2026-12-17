@@ -1,0 +1,5 @@
+{
+  "name": "Bench.Editor",
+  "references": ["Bench", "Unity.Entities", "Unity.Collections"],
+  "includePlatforms": ["Editor"]
+}

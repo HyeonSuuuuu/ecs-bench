@@ -1,0 +1,451 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>시스템 간 쓰기 실측</title>
+<meta name="claude:search" content="Unity ECS에서 한 시스템이 다른 시스템의 데이터를 바꾸는 방법 일곱 가지(직접 호출, 요청 엔티티, 대상 버퍼, NativeQueue, NativeStream, 해시맵 합치기, Enableable)를 같은 피해 상황으로 실측해 비교한 페이지입니다. 건수를 골라 로그 눈금 위에서 방법별 시간을 보고, 싱크 포인트 기다림, 컴포넌트마다 주인 시스템을 정했을 때의 속도, 예제 코드, MPSC 큐 구조 그림을 볼 수 있습니다. 벤치마크 보고서, 성능 비교표와 비슷합니다.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Noto+Sans+KR:wght@400;500;700&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#e9eaec,#141517);--card:light-dark(#ffffff,#1d1f22);--ink:light-dark(#111214,#ecedef);--dim:light-dark(#5b5f66,#9a9ea6);--line:light-dark(#c9ccd1,#33363b);--hot:#ff4f00;--job:light-dark(#111214,#ecedef);--one:light-dark(#8a8f98,#7d828b);--code:light-dark(#f4f5f6,#101113)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 Geist,"Noto Sans KR",system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(28px,4vw,56px);padding-left:max(5vw,16px);padding-right:max(5vw,16px)}
+.in{max-width:1240px;margin:0 auto}
+.white{background:var(--card)}
+h1{font-size:clamp(32px,5vw,48px);line-height:1.05;font-weight:600;margin:0 0 10px;letter-spacing:-.01em}
+h2{font-size:clamp(22px,3vw,30px);line-height:1.15;font-weight:600;margin:0 0 6px}
+h3{font-size:19px;margin:0;font-weight:600}
+p{margin:0 0 12px;max-width:70ch}
+.lead{font-size:18px;max-width:62ch}
+.dim{color:var(--dim)}
+.small{font-size:14px}
+.scroll{overflow-x:auto;display:flex;gap:6px;padding-bottom:4px}
+.scroll a{flex:none;color:var(--ink);text-decoration:none;font-size:14px;padding:8px 12px;border:1px solid var(--line);border-radius:999px;background:var(--card)}
+.scroll a:hover{border-color:var(--ink)}
+pre,.scroll{overflow-x:auto}
+code,pre{font-family:"Geist Mono",ui-monospace,monospace}
+pre{background:var(--code);border:1px solid var(--line);border-radius:8px;padding:14px;font-size:13px;line-height:1.5;margin:0}
+.readout{display:flex;flex-wrap:wrap;gap:18px 40px;align-items:flex-end;margin:22px 0 6px}
+.readout b{display:block;font-size:clamp(34px,6vw,56px);line-height:1;font-weight:500;font-variant-numeric:tabular-nums}
+.readout span{font-size:14px;color:var(--dim)}
+.readout .hot b{color:var(--hot)}
+#scale{width:100%;display:block;margin-top:8px}
+.ctl{display:flex;flex-wrap:wrap;gap:14px 28px;margin-top:14px;align-items:center}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:10px;overflow:hidden;background:var(--card)}
+.seg button{font:inherit;font-size:15px;min-height:44px;padding:0 14px;border:0;background:none;color:var(--ink);cursor:pointer;font-variant-numeric:tabular-nums}
+.seg button+button{border-left:1px solid var(--line)}
+.seg button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+button:focus-visible,a:focus-visible{outline:3px solid var(--hot);outline-offset:2px}
+.lbl{font-size:14px;color:var(--dim);margin-right:8px}
+.rows{display:grid;gap:14px;margin-top:20px}
+.row{display:grid;grid-template-columns:minmax(0,180px) minmax(0,1fr) 92px;gap:6px 14px;align-items:center}
+.row .nm{font-weight:500}
+.row .nm small{display:block;font-weight:400;color:var(--dim);font-size:13px}
+.bar{height:22px;display:flex;background:var(--bg);border-radius:4px;overflow:hidden}
+.bar i{display:block;height:100%}
+.row .t{text-align:right;font-variant-numeric:tabular-nums;font-weight:500}
+.row .ph{grid-column:2/4;font-size:13px;color:var(--dim);margin-top:-4px}
+.row .ph em,#ownerGroups em{font-style:normal;color:var(--hot)}
+.key{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:14px;margin-top:12px}
+.key i{display:inline-block;width:12px;height:12px;border-radius:2px;margin-right:6px;vertical-align:-1px}
+.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,460px),1fr));gap:20px;margin-top:18px}
+figure{margin:0;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px}
+figcaption{font-size:14px;color:var(--dim);margin-top:10px}
+figure svg{width:100%;height:auto;display:block;color:var(--ink)}
+.cards{display:grid;gap:22px;margin-top:18px}
+.mcard{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:clamp(16px,2.5vw,26px);display:grid;grid-template-columns:minmax(0,1fr);gap:18px 28px}
+@media(min-width:960px){.mcard{grid-template-columns:minmax(0,1fr) minmax(0,1.4fr)}}
+.mcard .head{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 14px}
+.mcard .head .num{font-variant-numeric:tabular-nums;color:var(--dim);font-size:14px}
+.mcard ul{margin:6px 0 0;padding-left:18px}
+.mcard li{margin:2px 0}
+.pc{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr));gap:4px 18px;margin-top:10px;font-size:15px}
+.pc h4{margin:0;font-size:14px;color:var(--dim);font-weight:500}
+.meas{margin-top:12px;font-size:15px}
+.meas b{font-variant-numeric:tabular-nums}
+.codebox{position:relative}
+.codebox button{position:absolute;top:8px;right:8px;font:inherit;font-size:13px;min-height:36px;padding:0 12px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);cursor:pointer}
+.codebox pre{max-height:420px;overflow:auto}
+.combo{display:grid;gap:10px;margin-top:14px}
+.combo div{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.2fr);gap:4px 18px;padding:12px 0;border-top:1px solid var(--line)}
+.combo b{font-weight:500}
+.combo .pick{color:var(--hot);font-weight:600}
+ul.notes{padding-left:18px;max-width:80ch}
+ul.notes li{margin:4px 0}
+.env{font-variant-numeric:tabular-nums}
+@media(max-width:640px){.row{grid-template-columns:minmax(0,1fr) 80px}.row .bar{grid-column:1/3;grid-row:2}.row .ph{grid-column:1/3}.combo div{grid-template-columns:1fr}}
+@media(prefers-reduced-motion:no-preference){.bar i{transition:width .25s}}
+</style>
+</head>
+<body>
+
+<header class="band">
+<div class="in">
+<h1>시스템 간 쓰기 실측</h1>
+<p class="lead" id="finding"></p>
+<nav class="scroll" aria-label="섹션">
+<a href="#phases">단계별 시간</a><a href="#sync">다른 잡이 돌 때</a><a href="#owner">주인 정하기</a><a href="#growth">건수가 늘 때</a><a href="#mpsc">큐와 스트림 구조</a><a href="#methods">방법별 예제</a><a href="#combo">우리 게임 조합</a><a href="#setup">측정 조건</a>
+</nav>
+<div class="readout">
+<div><b id="rN"></b><span>한 프레임에 보내는 피해 건수</span></div>
+<div class="hot"><b id="rBest"></b><span id="rBestName"></span></div>
+<div><b id="rNow"></b><span>지금 Ops 방식</span></div>
+</div>
+<svg id="scale" role="img" aria-label="방법별 한 프레임 처리 시간, 로그 눈금"></svg>
+<div class="ctl">
+<div><span class="lbl">건수</span><span class="seg" id="segN"></span></div>
+<div><span class="lbl">어디서 쟀나</span><span class="seg" id="segEnv"></span></div>
+</div>
+<p class="small dim" id="envLine" style="margin-top:12px"></p>
+</div>
+</header>
+
+<section class="band white" id="phases">
+<div class="in">
+<h2>시간이 어디서 드는지</h2>
+<p>막대 하나가 한 프레임이에요. <b style="color:var(--hot)">주황</b>은 메인 스레드가 직접 하는 일이라 그동안 다른 시스템이 못 돌아요. 검정은 여러 스레드가 나눠 하는 잡, 회색은 잡 하나가 혼자 하는 일이에요.</p>
+<div class="rows" id="rows"></div>
+</div>
+</section>
+
+<section class="band" id="sync">
+<div class="in">
+<h2>다른 잡이 돌고 있을 때 메인 스레드가 기다린 시간</h2>
+<p id="syncLead"></p>
+<div class="grid2" id="syncGroups"></div>
+<p class="small dim" style="margin-top:14px" id="syncFoot"></p>
+</div>
+</section>
+
+<section class="band white" id="owner">
+<div class="in">
+<h2>컴포넌트마다 주인 시스템을 정하면 정말 빨라지나</h2>
+<p>Unity는 잡 순서를 <b>컴포넌트 종류</b>로 정해요. 같은 종류를 쓰는 잡끼리는 차례로, 서로 다른 종류만 쓰는 잡끼리는 동시에 돌아요. 그래서 "한 컴포넌트는 한 시스템만 쓴다"를 지키면 시스템끼리 동시에 돌 수 있다는 게 가정이에요.</p>
+<figure style="margin-top:16px">
+<svg viewBox="0 0 760 250" role="img" aria-label="주인 없음은 Hp를 쓰는 잡 네 개가 차례로 돌고, 주인 있음은 네 잡이 동시에 돈 뒤 Hp 반영 잡 하나가 돈다">
+<g font-size="13" fill="currentColor">
+<text x="0" y="20" font-weight="600">주인 없음: 네 시스템이 모두 Hp를 고침</text>
+<rect x="0" y="32" width="150" height="30" rx="4" fill="var(--hot)"/><text x="75" y="52" text-anchor="middle" fill="#fff">이동 (+Hp)</text>
+<rect x="154" y="32" width="150" height="30" rx="4" fill="var(--hot)"/><text x="229" y="52" text-anchor="middle" fill="#fff">공격 (+Hp)</text>
+<rect x="308" y="32" width="150" height="30" rx="4" fill="var(--hot)"/><text x="383" y="52" text-anchor="middle" fill="#fff">회복 (+Hp)</text>
+<rect x="462" y="32" width="150" height="30" rx="4" fill="var(--hot)"/><text x="537" y="52" text-anchor="middle" fill="#fff">허기 (+Hp)</text>
+<text x="620" y="52">← Hp 쓰기끼리 차례로</text>
+<text x="0" y="112" font-weight="600">주인 있음: 각자 자기 것만 쓰고, Hp는 주인 하나가 반영</text>
+<rect x="0" y="124" width="150" height="24" rx="4" fill="currentColor"/><text x="75" y="141" text-anchor="middle" fill="var(--card)">이동 → 이동 피해</text>
+<rect x="0" y="152" width="150" height="24" rx="4" fill="currentColor"/><text x="75" y="169" text-anchor="middle" fill="var(--card)">공격 → 공격 피해</text>
+<rect x="0" y="180" width="150" height="24" rx="4" fill="currentColor"/><text x="75" y="197" text-anchor="middle" fill="var(--card)">회복 → 회복 피해</text>
+<rect x="0" y="208" width="150" height="24" rx="4" fill="currentColor"/><text x="75" y="225" text-anchor="middle" fill="var(--card)">허기 → 허기 피해</text>
+<rect x="154" y="166" width="60" height="24" rx="4" fill="var(--one)"/><text x="184" y="183" text-anchor="middle" fill="#fff">Hp 반영</text>
+<text x="230" y="183">← 서로 다른 종류를 쓰니 네 잡이 동시에, 반영만 뒤에</text>
+<line x1="0" y1="244" x2="612" y2="244" stroke="currentColor" opacity=".4"/><text x="612" y="240" text-anchor="end" font-size="11" opacity=".7">시간 →</text>
+</g></svg>
+<figcaption>네 시스템이 같은 일을 하고 Hp를 조금씩 깎는 상황이에요. 주인 있음은 "~ 피해" 컴포넌트를 각자 쓰고, Hp 주인 시스템이 합쳐서 반영해요.</figcaption>
+</figure>
+<p id="ownerLead" style="margin-top:18px"></p>
+<div class="grid2" id="ownerGroups"></div>
+<p class="small dim" style="margin-top:12px" id="ownerFoot"></p>
+</div>
+</section>
+
+<section class="band" id="growth">
+<div class="in">
+<h2>건수가 늘 때</h2>
+<p>가로는 한 프레임 피해 건수, 세로는 처리 시간이에요. 둘 다 로그 눈금이라 선이 가파를수록 건수에 민감해요.</p>
+<figure><svg id="lines" role="img" aria-label="건수에 따른 방법별 처리 시간"></svg>
+<figcaption id="growthCap"></figcaption></figure>
+</div>
+</section>
+
+<section class="band white" id="mpsc">
+<div class="in">
+<h2>NativeQueue는 MPSC, NativeStream은 칸마다 하나</h2>
+<p>둘 다 엔티티 없이 메모리에 쌓아요. 차이는 누가 어디에 쓰고, 읽을 때 순서가 정해지느냐예요. 그림은 Collections 패키지 소스(<code>UnsafeQueue.cs</code>, <code>NativeStream.cs</code>)를 보고 그렸어요.</p>
+<div class="grid2">
+<figure>
+<svg viewBox="0 0 520 300" role="img" aria-label="NativeQueue: 스레드마다 자기 블록에 쓰고, 블록이 차면 원자 교환으로 큐 끝에 잇고, 잡 하나가 앞에서부터 꺼낸다">
+<defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker>
+<marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#ff4f00"/></marker></defs>
+<g font-size="13" fill="currentColor">
+<text x="20" y="26" font-weight="600">쓰는 쪽: 워커 스레드 여러 개</text>
+<g><rect x="20" y="40" width="110" height="34" rx="6" fill="none" stroke="currentColor"/><text x="75" y="62" text-anchor="middle">스레드 0</text></g>
+<g><rect x="20" y="88" width="110" height="34" rx="6" fill="none" stroke="currentColor"/><text x="75" y="110" text-anchor="middle">스레드 1</text></g>
+<g><rect x="20" y="136" width="110" height="34" rx="6" fill="none" stroke="currentColor"/><text x="75" y="158" text-anchor="middle">스레드 2</text></g>
+<line x1="130" y1="57" x2="196" y2="57" stroke="currentColor" marker-end="url(#ar)"/>
+<line x1="130" y1="105" x2="196" y2="105" stroke="currentColor" marker-end="url(#ar)"/>
+<line x1="130" y1="153" x2="196" y2="153" stroke="currentColor" marker-end="url(#ar)"/>
+<text x="163" y="50" text-anchor="middle" font-size="11">자기 블록</text>
+<rect x="200" y="40" width="96" height="34" rx="4" fill="none" stroke="currentColor" stroke-dasharray="4 3"/><text x="248" y="62" text-anchor="middle">블록 A</text>
+<rect x="200" y="88" width="96" height="34" rx="4" fill="none" stroke="currentColor" stroke-dasharray="4 3"/><text x="248" y="110" text-anchor="middle">블록 B</text>
+<rect x="200" y="136" width="96" height="34" rx="4" fill="none" stroke="currentColor" stroke-dasharray="4 3"/><text x="248" y="158" text-anchor="middle">블록 C</text>
+<text x="20" y="206" font-weight="600">이어진 큐</text>
+<rect x="20" y="218" width="80" height="34" rx="4" fill="none" stroke="currentColor"/><text x="60" y="240" text-anchor="middle">B</text>
+<rect x="110" y="218" width="80" height="34" rx="4" fill="none" stroke="currentColor"/><text x="150" y="240" text-anchor="middle">A</text>
+<rect x="200" y="218" width="80" height="34" rx="4" fill="none" stroke="currentColor"/><text x="240" y="240" text-anchor="middle">C</text>
+<path d="M248 170 C248 196 250 200 244 214" fill="none" stroke="#ff4f00" stroke-width="1.6" marker-end="url(#ah)"/>
+<text x="290" y="198" fill="#ff4f00">블록이 차면 Interlocked.Exchange로</text>
+<text x="290" y="214" fill="#ff4f00">끝에 이음 (블록마다 한 번)</text>
+<rect x="380" y="218" width="120" height="34" rx="6" fill="currentColor"/><text x="440" y="240" text-anchor="middle" fill="var(--card)">잡 1개가 꺼냄</text>
+<line x1="280" y1="235" x2="376" y2="235" stroke="currentColor" marker-end="url(#ar)"/>
+<text x="20" y="284" class="d" fill="currentColor">B·A·C 순서는 스레드 타이밍 따라 매번 달라질 수 있음</text>
+</g></svg>
+<figcaption>스레드마다 "지금 쓰는 블록" 칸이 캐시 라인 크기씩 떨어져 있어 거짓 공유가 없어요. 원자 연산은 블록을 이을 때만 해요.</figcaption>
+</figure>
+<figure>
+<svg viewBox="0 0 520 300" role="img" aria-label="NativeStream: 청크 번호마다 칸이 따로 있고 칸마다 쓰는 쪽이 하나, 읽을 때 0번부터 순서대로 읽는다">
+<g font-size="13" fill="currentColor">
+<text x="20" y="26" font-weight="600">쓰는 쪽: 청크마다 잡 한 번</text>
+<g><rect x="20" y="40" width="110" height="34" rx="6" fill="none" stroke="currentColor"/><text x="75" y="62" text-anchor="middle">청크 0 처리</text></g>
+<g><rect x="20" y="88" width="110" height="34" rx="6" fill="none" stroke="currentColor"/><text x="75" y="110" text-anchor="middle">청크 1 처리</text></g>
+<g><rect x="20" y="136" width="110" height="34" rx="6" fill="none" stroke="currentColor"/><text x="75" y="158" text-anchor="middle">청크 2 처리</text></g>
+<line x1="130" y1="57" x2="196" y2="57" stroke="currentColor" marker-end="url(#ar)"/>
+<line x1="130" y1="105" x2="196" y2="105" stroke="currentColor" marker-end="url(#ar)"/>
+<line x1="130" y1="153" x2="196" y2="153" stroke="currentColor" marker-end="url(#ar)"/>
+<text x="163" y="50" text-anchor="middle" font-size="11">0번 칸만</text>
+<rect x="200" y="40" width="96" height="34" rx="4" fill="none" stroke="currentColor"/><text x="248" y="62" text-anchor="middle">칸 0</text>
+<rect x="200" y="88" width="96" height="34" rx="4" fill="none" stroke="currentColor"/><text x="248" y="110" text-anchor="middle">칸 1</text>
+<rect x="200" y="136" width="96" height="34" rx="4" fill="none" stroke="currentColor"/><text x="248" y="158" text-anchor="middle">칸 2</text>
+<text x="310" y="62">칸마다 쓰는 쪽 하나</text>
+<text x="310" y="80">→ 원자 연산 거의 없음</text>
+<text x="20" y="206" font-weight="600">읽는 쪽</text>
+<rect x="20" y="218" width="80" height="34" rx="4" fill="none" stroke="currentColor"/><text x="60" y="240" text-anchor="middle">칸 0</text>
+<rect x="110" y="218" width="80" height="34" rx="4" fill="none" stroke="currentColor"/><text x="150" y="240" text-anchor="middle">칸 1</text>
+<rect x="200" y="218" width="80" height="34" rx="4" fill="none" stroke="currentColor"/><text x="240" y="240" text-anchor="middle">칸 2</text>
+<line x1="100" y1="235" x2="108" y2="235" stroke="currentColor"/><line x1="190" y1="235" x2="198" y2="235" stroke="currentColor"/>
+<rect x="380" y="218" width="120" height="34" rx="6" fill="#ff4f00"/><text x="440" y="240" text-anchor="middle" fill="#fff">번호 순서로 읽음</text>
+<line x1="280" y1="235" x2="376" y2="235" stroke="currentColor" marker-end="url(#ar)"/>
+<text x="20" y="284">청크 순서는 고정이라 읽는 순서가 매번 같음</text>
+</g></svg>
+<figcaption>칸 수는 미리 정해요(여기선 때리는 쪽 청크 수). 턴제처럼 결과가 매번 같아야 하면 이쪽이에요.</figcaption>
+</figure>
+</div>
+<p style="margin-top:18px">서버 MPSC와 다른 점: 서버 큐는 넣는 동안 꺼내기도 하지만, 여기선 잡 의존성이 둘을 나눠 <b>쓰는 잡이 다 끝나야 읽는 잡이 시작</b>돼요. 그래서 큐 안에 락도 ABA 걱정도 없어요.</p>
+</div>
+</section>
+
+<section class="band" id="methods">
+<div class="in">
+<h2>방법별 예제</h2>
+<p>측정에 쓴 코드 그대로예요. 시간 재는 <code>Lap</code> 줄만 뺐어요. 모두 같은 상황: 때리는 엔티티가 대상 하나를 골라 1~5 피해를 보내고, 대상 체력이 줄어요.</p>
+<div class="cards" id="cards"></div>
+</div>
+</section>
+
+<section class="band white" id="combo">
+<div class="in">
+<h2>우리 게임에 맞는 조합</h2>
+<p id="comboLead"></p>
+<div class="combo" id="comboRows"></div>
+</div>
+</section>
+
+<section class="band" id="setup">
+<div class="in">
+<h2>측정 조건과 주의</h2>
+<ul class="notes" id="notes"></ul>
+</div>
+</section>
+
+<script>
+const DATA = {"runs": {"player": {"env": {"editor": false, "unity": "6000.6.0f1", "cpu": "AMD Ryzen 9 9950X3D 16-Core Processor", "cores": 16, "workers": 15, "targets": 1000, "warmup": 5, "iterations": 31, "backend": "IL2CPP", "safetyChecks": false, "runs": 4}, "results": [{"method": "direct", "n": 10, "ok": true, "total": 0.0005, "min": 0.0004, "phases": [{"name": "메인 스레드에서 하나씩", "ms": 0.0005}], "lo": 0.0005, "hi": 0.0008}, {"method": "direct", "n": 100, "ok": true, "total": 0.0031, "min": 0.003, "phases": [{"name": "메인 스레드에서 하나씩", "ms": 0.0031}], "lo": 0.0031, "hi": 0.0031}, {"method": "direct", "n": 1000, "ok": true, "total": 0.030100000000000002, "min": 0.0296, "phases": [{"name": "메인 스레드에서 하나씩", "ms": 0.030100000000000002}], "lo": 0.0297, "hi": 0.0305}, {"method": "direct", "n": 10000, "ok": true, "total": 0.32815000000000005, "min": 0.3051, "phases": [{"name": "메인 스레드에서 하나씩", "ms": 0.32815000000000005}], "lo": 0.3226, "hi": 0.3314}, {"method": "direct", "n": 100000, "ok": true, "total": 3.30415, "min": 3.1989, "phases": [{"name": "메인 스레드에서 하나씩", "ms": 3.30415}], "lo": 3.2226, "hi": 3.4439}, {"method": "request", "n": 10, "ok": true, "total": 0.02635, "min": 0.0211, "phases": [{"name": "보내기 (병렬 잡)", "ms": 0.008}, {"name": "ECB 재생 (메인)", "ms": 0.00415}, {"name": "꺼내고 지우기 (메인)", "ms": 0.0027}, {"name": "적용 (잡 1개)", "ms": 0.01105}], "lo": 0.0243, "hi": 0.028}, {"method": "request", "n": 100, "ok": true, "total": 0.033, "min": 0.0294, "phases": [{"name": "보내기 (병렬 잡)", "ms": 0.01195}, {"name": "ECB 재생 (메인)", "ms": 0.0062}, {"name": "꺼내고 지우기 (메인)", "ms": 0.003}, {"name": "적용 (잡 1개)", "ms": 0.01185}], "lo": 0.0323, "hi": 0.0357}, {"method": "request", "n": 1000, "ok": true, "total": 0.10375000000000001, "min": 0.0968, "phases": [{"name": "보내기 (병렬 잡)", "ms": 0.04795}, {"name": "ECB 재생 (메인)", "ms": 0.03225}, {"name": "꺼내고 지우기 (메인)", "ms": 0.00805}, {"name": "적용 (잡 1개)", "ms": 0.015300000000000001}], "lo": 0.1024, "hi": 0.1219}, {"method": "request", "n": 10000, "ok": true, "total": 0.4579, "min": 0.4655, "phases": [{"name": "보내기 (병렬 잡)", "ms": 0.0674}, {"name": "ECB 재생 (메인)", "ms": 0.2821}, {"name": "꺼내고 지우기 (메인)", "ms": 0.051699999999999996}, {"name": "적용 (잡 1개)", "ms": 0.04825}], "lo": 0.4233, "hi": 0.4966}, {"method": "request", "n": 100000, "ok": true, "total": 3.82395, "min": 3.8096, "phases": [{"name": "보내기 (병렬 잡)", "ms": 0.2772}, {"name": "ECB 재생 (메인)", "ms": 2.6973}, {"name": "꺼내고 지우기 (메인)", "ms": 0.46375}, {"name": "적용 (잡 1개)", "ms": 0.3668}], "lo": 3.6287, "hi": 4.0067}, {"method": "buffer", "n": 10, "ok": true, "total": 0.04235, "min": 0.0373, "phases": [{"name": "보내기 (병렬 잡)", "ms": 0.012}, {"name": "ECB 재생 (메인)", "ms": 0.0036}, {"name": "적용 (병렬 잡)", "ms": 0.02575}], "lo": 0.0391, "hi": 0.0462}, {"method": "buffer", "n": 100, "ok": true, "total": 0.0445, "min": 0.0352, "phases": [{"name": "보내기 (병렬 잡)", "ms": 0.010849999999999999}, {"name": "ECB 재생 (메인)", "ms": 0.0058}, {"name": "적용 (병렬 잡)", "ms": 0.0258}], "lo": 0.0402, "hi": 0.0482}, {"method": "buffer", "n": 1000, "ok": true, "total": 0.09705, "min": 0.0831, "phases": [{"name": "보내기 (병렬 잡)", "ms": 0.032799999999999996}, {"name": "ECB 재생 (메인)", "ms": 0.03135}, {"name": "적용 (병렬 잡)", "ms": 0.032850000000000004}], "lo": 0.0788, "hi": 0.1109}, {"method": "buffer", "n": 10000, "ok": true, "total": 0.2016, "min": 0.2055, "phases": [{"name": "보내기 (병렬 잡)", "ms": 0.040150000000000005}, {"name": "ECB 재생 (메인)", "ms": 0.12714999999999999}, {"name": "적용 (병렬 잡)", "ms": 0.034699999999999995}], "lo": 0.1776, "hi": 0.2488}, {"method": "buffer", "n": 100000, "ok": true, "total": 1.4674999999999998, "min": 1.3281, "phases": [{"name": "보내기 (병렬 잡)", "ms": 0.1255}, {"name": "ECB 재생 (메인)", "ms": 1.2945000000000002}, {"name": "적용 (병렬 잡)", "ms": 0.0468}], "lo": 1.0916, "hi": 1.7312}, {"method": "queue", "n": 10, "ok": true, "total": 0.01695, "min": 0.0074, "phases": [{"name": "보내기 (병렬 잡)", "ms": 0.00635}, {"name": "적용 (잡 1개)", "ms": 0.0109}], "lo": 0.0147, "hi": 0.0184}, {"method": "queue", "n": 100, "ok": true, "total": 0.017349999999999997, "min": 0.0071, "phases": [{"name": "보내기 (병렬 잡)", "ms": 0.0062}, {"name": "적용 (잡 1개)", "ms": 0.01035}], "lo": 0.0168, "hi": 0.0183}, {"method": "queue", "n": 1000, "ok": true, "total": 0.0412, "min": 0.0372, "phases": [{"name": "보내기 (병렬 잡)", "ms": 0.027}, {"name": "적용 (잡 1개)", "ms": 0.013649999999999999}], "lo": 0.0384, "hi": 0.0459}, {"method": "queue", "n": 10000, "ok": true, "total": 0.09005, "min": 0.0847, "phases": [{"name": "보내기 (병렬 잡)", "ms": 0.03395}, {"name": "적용 (잡 1개)", "ms": 0.055400000000000005}], "lo": 0.0851, "hi": 0.1102}, {"method": "queue", "n": 100000, "ok": true, "total": 0.5351, "min": 0.5163, "phases": [{"name": "보내기 (병렬 잡)", "ms": 0.06435}, {"name": "적용 (잡 1개)", "ms": 0.46695}], "lo": 0.5257, "hi": 0.5428}, {"method": "stream", "n": 10, "ok": true, "total": 0.0199, "min": 0.0119, "phases": [{"name": "보내기 (병렬 잡)", "ms": 0.01075}, {"name": "적용 (잡 1개)", "ms": 0.01055}], "lo": 0.0188, "hi": 0.0227}, {"method": "stream", "n": 100, "ok": true, "total": 0.020499999999999997, "min": 0.0168, "phases": [{"name": "보내기 (병렬 잡)", "ms": 0.0111}, {"name": "적용 (잡 1개)", "ms": 0.011}], "lo": 0.02, "hi": 0.0241}, {"method": "stream", "n": 1000, "ok": true, "total": 0.04245, "min": 0.0386, "phases": [{"name": "보내기 (병렬 잡)", "ms": 0.0313}, {"name": "적용 (잡 1개)", "ms": 0.0118}], "lo": 0.0401, "hi": 0.0471}, {"method": "stream", "n": 10000, "ok": true, "total": 0.09415, "min": 0.0909, "phases": [{"name": "보내기 (병렬 잡)", "ms": 0.0387}, {"name": "적용 (잡 1개)", "ms": 0.0558}], "lo": 0.0863, "hi": 0.1009}, {"method": "stream", "n": 100000, "ok": true, "total": 0.55435, "min": 0.536, "phases": [{"name": "보내기 (병렬 잡)", "ms": 0.06275}, {"name": "적용 (잡 1개)", "ms": 0.48440000000000005}], "lo": 0.5178, "hi": 0.5708}, {"method": "map", "n": 10, "ok": true, "total": 0.03685, "min": 0.0299, "phases": [{"name": "모으기 (병렬 잡)", "ms": 0.009600000000000001}, {"name": "적용 (병렬 잡)", "ms": 0.02615}], "lo": 0.0315, "hi": 0.0404}, {"method": "map", "n": 100, "ok": true, "total": 0.0395, "min": 0.0291, "phases": [{"name": "모으기 (병렬 잡)", "ms": 0.012199999999999999}, {"name": "적용 (병렬 잡)", "ms": 0.027450000000000002}], "lo": 0.0321, "hi": 0.0431}, {"method": "map", "n": 1000, "ok": true, "total": 0.0683, "min": 0.0515, "phases": [{"name": "모으기 (병렬 잡)", "ms": 0.0446}, {"name": "적용 (병렬 잡)", "ms": 0.022150000000000003}], "lo": 0.0446, "hi": 0.0715}, {"method": "map", "n": 10000, "ok": true, "total": 0.21205000000000002, "min": 0.191, "phases": [{"name": "모으기 (병렬 잡)", "ms": 0.16265000000000002}, {"name": "적용 (병렬 잡)", "ms": 0.04295}], "lo": 0.1572, "hi": 0.225}, {"method": "map", "n": 100000, "ok": true, "total": 1.61905, "min": 1.6361, "phases": [{"name": "모으기 (병렬 잡)", "ms": 1.3608}, {"name": "적용 (병렬 잡)", "ms": 0.25665000000000004}], "lo": 0.7954, "hi": 1.7753}, {"method": "enable", "n": 10, "ok": true, "total": 0.037500000000000006, "min": 0.0305, "phases": [{"name": "표시 켜기 (병렬 잡)", "ms": 0.0127}, {"name": "적용 (병렬 잡)", "ms": 0.0251}], "lo": 0.0329, "hi": 0.0391}, {"method": "enable", "n": 100, "ok": true, "total": 0.03585, "min": 0.0256, "phases": [{"name": "표시 켜기 (병렬 잡)", "ms": 0.01065}, {"name": "적용 (병렬 잡)", "ms": 0.0232}], "lo": 0.0218, "hi": 0.0382}, {"method": "enable", "n": 1000, "ok": true, "total": 0.08399999999999999, "min": 0.0663, "phases": [{"name": "표시 켜기 (병렬 잡)", "ms": 0.05855}, {"name": "적용 (병렬 잡)", "ms": 0.02705}], "lo": 0.0564, "hi": 0.0906}, {"method": "enable", "n": 10000, "ok": true, "total": 0.27805, "min": 0.2558, "phases": [{"name": "표시 켜기 (병렬 잡)", "ms": 0.2487}, {"name": "적용 (병렬 잡)", "ms": 0.0287}], "lo": 0.2139, "hi": 0.2907}, {"method": "enable", "n": 100000, "ok": true, "total": 2.276, "min": 2.0838, "phases": [{"name": "표시 켜기 (병렬 잡)", "ms": 2.24115}, {"name": "적용 (병렬 잡)", "ms": 0.032100000000000004}], "lo": 1.7354, "hi": 2.3646}], "sync": {"n": 1000, "spin": 156, "rows": [{"pipeline": "direct", "busy": "health", "ok": true, "blocked": 2.0292, "busyAlone": 1.97385}, {"pipeline": "request", "busy": "health", "ok": true, "blocked": 2.0208500000000003, "busyAlone": 1.969}, {"pipeline": "queue", "busy": "health", "ok": true, "blocked": 0.0031000000000000003, "busyAlone": 1.987}, {"pipeline": "direct", "busy": "other", "ok": true, "blocked": 0.03755, "busyAlone": 1.9485999999999999}, {"pipeline": "request", "busy": "other", "ok": true, "blocked": 1.9816, "busyAlone": 1.92845}, {"pipeline": "queue", "busy": "other", "ok": true, "blocked": 0.0078000000000000005, "busyAlone": 1.94275}]}, "label": "빌드 (IL2CPP 릴리스)"}, "editor": {"env": {"editor": true, "unity": "6000.6.0f1", "cpu": "AMD Ryzen 9 9950X3D 16-Core Processor", "cores": 16, "workers": 15, "targets": 1000, "warmup": 5, "iterations": 31, "backend": "Mono", "safetyChecks": true, "runs": 1}, "results": [{"method": "direct", "n": 10, "ok": true, "total": 0.002, "min": 0.0019, "phases": [{"name": "메인 스레드에서 하나씩", "ms": 0.002}], "lo": 0.002, "hi": 0.002}, {"method": "direct", "n": 100, "ok": true, "total": 0.0174, "min": 0.0172, "phases": [{"name": "메인 스레드에서 하나씩", "ms": 0.0174}], "lo": 0.0174, "hi": 0.0174}, {"method": "direct", "n": 1000, "ok": true, "total": 0.1765, "min": 0.1712, "phases": [{"name": "메인 스레드에서 하나씩", "ms": 0.1765}], "lo": 0.1765, "hi": 0.1765}, {"method": "direct", "n": 10000, "ok": true, "total": 1.7797, "min": 1.7455, "phases": [{"name": "메인 스레드에서 하나씩", "ms": 1.7797}], "lo": 1.7797, "hi": 1.7797}, {"method": "direct", "n": 100000, "ok": true, "total": 17.7592, "min": 17.5247, "phases": [{"name": "메인 스레드에서 하나씩", "ms": 17.7592}], "lo": 17.7592, "hi": 17.7592}, {"method": "request", "n": 10, "ok": true, "total": 0.0484, "min": 0.0471, "phases": [{"name": "보내기 (병렬 잡)", "ms": 0.0189}, {"name": "ECB 재생 (메인)", "ms": 0.0094}, {"name": "꺼내고 지우기 (메인)", "ms": 0.0047}, {"name": "적용 (잡 1개)", "ms": 0.0147}], "lo": 0.0484, "hi": 0.0484}, {"method": "request", "n": 100, "ok": true, "total": 0.0585, "min": 0.0501, "phases": [{"name": "보내기 (병렬 잡)", "ms": 0.0237}, {"name": "ECB 재생 (메인)", "ms": 0.0127}, {"name": "꺼내고 지우기 (메인)", "ms": 0.0053}, {"name": "적용 (잡 1개)", "ms": 0.0156}], "lo": 0.0585, "hi": 0.0585}, {"method": "request", "n": 1000, "ok": true, "total": 0.1383, "min": 0.1273, "phases": [{"name": "보내기 (병렬 잡)", "ms": 0.0539}, {"name": "ECB 재생 (메인)", "ms": 0.0496}, {"name": "꺼내고 지우기 (메인)", "ms": 0.0102}, {"name": "적용 (잡 1개)", "ms": 0.0229}], "lo": 0.1383, "hi": 0.1383}, {"method": "request", "n": 10000, "ok": true, "total": 0.6225, "min": 0.6031, "phases": [{"name": "보내기 (병렬 잡)", "ms": 0.0679}, {"name": "ECB 재생 (메인)", "ms": 0.4095}, {"name": "꺼내고 지우기 (메인)", "ms": 0.0469}, {"name": "적용 (잡 1개)", "ms": 0.0939}], "lo": 0.6225, "hi": 0.6225}, {"method": "request", "n": 100000, "ok": true, "total": 5.5183, "min": 5.3527, "phases": [{"name": "보내기 (병렬 잡)", "ms": 0.2585}, {"name": "ECB 재생 (메인)", "ms": 3.9793}, {"name": "꺼내고 지우기 (메인)", "ms": 0.4454}, {"name": "적용 (잡 1개)", "ms": 0.7899}], "lo": 5.5183, "hi": 5.5183}, {"method": "buffer", "n": 10, "ok": true, "total": 0.0655, "min": 0.0595, "phases": [{"name": "보내기 (병렬 잡)", "ms": 0.0209}, {"name": "ECB 재생 (메인)", "ms": 0.0083}, {"name": "적용 (병렬 잡)", "ms": 0.0365}], "lo": 0.0655, "hi": 0.0655}, {"method": "buffer", "n": 100, "ok": true, "total": 0.0696, "min": 0.0652, "phases": [{"name": "보내기 (병렬 잡)", "ms": 0.0215}, {"name": "ECB 재생 (메인)", "ms": 0.0112}, {"name": "적용 (병렬 잡)", "ms": 0.0369}], "lo": 0.0696, "hi": 0.0696}, {"method": "buffer", "n": 1000, "ok": true, "total": 0.1182, "min": 0.1154, "phases": [{"name": "보내기 (병렬 잡)", "ms": 0.0411}, {"name": "ECB 재생 (메인)", "ms": 0.0392}, {"name": "적용 (병렬 잡)", "ms": 0.0374}], "lo": 0.1182, "hi": 0.1182}, {"method": "buffer", "n": 10000, "ok": true, "total": 0.3075, "min": 0.2958, "phases": [{"name": "보내기 (병렬 잡)", "ms": 0.0507}, {"name": "ECB 재생 (메인)", "ms": 0.2083}, {"name": "적용 (병렬 잡)", "ms": 0.0417}], "lo": 0.3075, "hi": 0.3075}, {"method": "buffer", "n": 100000, "ok": true, "total": 2.0226, "min": 1.9899, "phases": [{"name": "보내기 (병렬 잡)", "ms": 0.1098}, {"name": "ECB 재생 (메인)", "ms": 1.8537}, {"name": "적용 (병렬 잡)", "ms": 0.0552}], "lo": 2.0226, "hi": 2.0226}, {"method": "queue", "n": 10, "ok": true, "total": 0.029, "min": 0.0242, "phases": [{"name": "보내기 (병렬 잡)", "ms": 0.0162}, {"name": "적용 (잡 1개)", "ms": 0.0132}], "lo": 0.029, "hi": 0.029}, {"method": "queue", "n": 100, "ok": true, "total": 0.0303, "min": 0.0242, "phases": [{"name": "보내기 (병렬 잡)", "ms": 0.0162}, {"name": "적용 (잡 1개)", "ms": 0.0142}], "lo": 0.0303, "hi": 0.0303}, {"method": "queue", "n": 1000, "ok": true, "total": 0.0612, "min": 0.0573, "phases": [{"name": "보내기 (병렬 잡)", "ms": 0.0365}, {"name": "적용 (잡 1개)", "ms": 0.0242}], "lo": 0.0612, "hi": 0.0612}, {"method": "queue", "n": 10000, "ok": true, "total": 0.152, "min": 0.1435, "phases": [{"name": "보내기 (병렬 잡)", "ms": 0.0436}, {"name": "적용 (잡 1개)", "ms": 0.1084}], "lo": 0.152, "hi": 0.152}, {"method": "queue", "n": 100000, "ok": true, "total": 0.8997, "min": 0.8724, "phases": [{"name": "보내기 (병렬 잡)", "ms": 0.0648}, {"name": "적용 (잡 1개)", "ms": 0.8328}], "lo": 0.8997, "hi": 0.8997}, {"method": "stream", "n": 10, "ok": true, "total": 0.0301, "min": 0.0278, "phases": [{"name": "보내기 (병렬 잡)", "ms": 0.018}, {"name": "적용 (잡 1개)", "ms": 0.0122}], "lo": 0.0301, "hi": 0.0301}, {"method": "stream", "n": 100, "ok": true, "total": 0.0312, "min": 0.0246, "phases": [{"name": "보내기 (병렬 잡)", "ms": 0.0183}, {"name": "적용 (잡 1개)", "ms": 0.0131}], "lo": 0.0312, "hi": 0.0312}, {"method": "stream", "n": 1000, "ok": true, "total": 0.0626, "min": 0.0572, "phases": [{"name": "보내기 (병렬 잡)", "ms": 0.038}, {"name": "적용 (잡 1개)", "ms": 0.0247}], "lo": 0.0626, "hi": 0.0626}, {"method": "stream", "n": 10000, "ok": true, "total": 0.1468, "min": 0.143, "phases": [{"name": "보내기 (병렬 잡)", "ms": 0.0455}, {"name": "적용 (잡 1개)", "ms": 0.1014}], "lo": 0.1468, "hi": 0.1468}, {"method": "stream", "n": 100000, "ok": true, "total": 0.9519, "min": 0.9285, "phases": [{"name": "보내기 (병렬 잡)", "ms": 0.0782}, {"name": "적용 (잡 1개)", "ms": 0.875}], "lo": 0.9519, "hi": 0.9519}, {"method": "map", "n": 10, "ok": true, "total": 0.0451, "min": 0.0424, "phases": [{"name": "모으기 (병렬 잡)", "ms": 0.0169}, {"name": "적용 (병렬 잡)", "ms": 0.0282}], "lo": 0.0451, "hi": 0.0451}, {"method": "map", "n": 100, "ok": true, "total": 0.0473, "min": 0.0446, "phases": [{"name": "모으기 (병렬 잡)", "ms": 0.018}, {"name": "적용 (병렬 잡)", "ms": 0.029}], "lo": 0.0473, "hi": 0.0473}, {"method": "map", "n": 1000, "ok": true, "total": 0.0842, "min": 0.0725, "phases": [{"name": "모으기 (병렬 잡)", "ms": 0.0423}, {"name": "적용 (병렬 잡)", "ms": 0.0363}], "lo": 0.0842, "hi": 0.0842}, {"method": "map", "n": 10000, "ok": true, "total": 0.136, "min": 0.1308, "phases": [{"name": "모으기 (병렬 잡)", "ms": 0.0935}, {"name": "적용 (병렬 잡)", "ms": 0.0425}], "lo": 0.136, "hi": 0.136}, {"method": "map", "n": 100000, "ok": true, "total": 0.7731, "min": 0.7463, "phases": [{"name": "모으기 (병렬 잡)", "ms": 0.6203}, {"name": "적용 (병렬 잡)", "ms": 0.1491}], "lo": 0.7731, "hi": 0.7731}, {"method": "enable", "n": 10, "ok": true, "total": 0.0483, "min": 0.0417, "phases": [{"name": "표시 켜기 (병렬 잡)", "ms": 0.0184}, {"name": "적용 (병렬 잡)", "ms": 0.0302}], "lo": 0.0483, "hi": 0.0483}, {"method": "enable", "n": 100, "ok": true, "total": 0.0523, "min": 0.0483, "phases": [{"name": "표시 켜기 (병렬 잡)", "ms": 0.0199}, {"name": "적용 (병렬 잡)", "ms": 0.032}], "lo": 0.0523, "hi": 0.0523}, {"method": "enable", "n": 1000, "ok": true, "total": 0.083, "min": 0.0745, "phases": [{"name": "표시 켜기 (병렬 잡)", "ms": 0.0465}, {"name": "적용 (병렬 잡)", "ms": 0.0336}], "lo": 0.083, "hi": 0.083}, {"method": "enable", "n": 10000, "ok": true, "total": 0.1497, "min": 0.1429, "phases": [{"name": "표시 켜기 (병렬 잡)", "ms": 0.1149}, {"name": "적용 (병렬 잡)", "ms": 0.0348}], "lo": 0.1497, "hi": 0.1497}, {"method": "enable", "n": 100000, "ok": true, "total": 0.7923, "min": 0.7734, "phases": [{"name": "표시 켜기 (병렬 잡)", "ms": 0.7547}, {"name": "적용 (병렬 잡)", "ms": 0.0385}], "lo": 0.7923, "hi": 0.7923}], "sync": {"n": 1000, "spin": 159, "rows": [{"pipeline": "direct", "busy": "health", "ok": true, "blocked": 2.1733, "busyAlone": 1.9896}, {"pipeline": "request", "busy": "health", "ok": true, "blocked": 2.0675, "busyAlone": 1.9932}, {"pipeline": "queue", "busy": "health", "ok": true, "blocked": 0.0085, "busyAlone": 1.9996}, {"pipeline": "direct", "busy": "other", "ok": true, "blocked": 0.183, "busyAlone": 1.9716}, {"pipeline": "request", "busy": "other", "ok": true, "blocked": 2.0775, "busyAlone": 1.979}, {"pipeline": "queue", "busy": "other", "ok": true, "blocked": 0.0129, "busyAlone": 1.9697}]}, "label": "에디터 (안전 검사 켜짐)"}}, "owner": {"env": {"editor": false, "cpu": "AMD Ryzen 9 9950X3D 16-Core Processor", "cores": 16, "workers": 15, "spin": 16, "backend": "IL2CPP", "runs": 3}, "rows": [{"owned": false, "parallel": true, "n": 100, "chunks": 1, "total": 0.0826, "schedule": 0.0087, "lo": 0.0815, "hi": 0.0836}, {"owned": true, "parallel": true, "n": 100, "chunks": 1, "total": 0.0478, "schedule": 0.0267, "lo": 0.0469, "hi": 0.0482}, {"owned": false, "parallel": true, "n": 1000, "chunks": 8, "total": 0.188, "schedule": 0.0099, "lo": 0.1696, "hi": 0.1948}, {"owned": true, "parallel": true, "n": 1000, "chunks": 8, "total": 0.0889, "schedule": 0.0087, "lo": 0.0874, "hi": 0.0967}, {"owned": false, "parallel": true, "n": 10000, "chunks": 79, "total": 0.64, "schedule": 0.0096, "lo": 0.6272, "hi": 0.6475}, {"owned": true, "parallel": true, "n": 10000, "chunks": 79, "total": 0.533, "schedule": 0.0073, "lo": 0.5163, "hi": 0.5494}, {"owned": false, "parallel": true, "n": 100000, "chunks": 782, "total": 4.9323, "schedule": 0.014, "lo": 4.8855, "hi": 5.0384}, {"owned": true, "parallel": true, "n": 100000, "chunks": 782, "total": 4.7751, "schedule": 0.0314, "lo": 4.7248, "hi": 4.9757}, {"owned": false, "parallel": false, "n": 100, "chunks": 1, "total": 0.0845, "schedule": 0.0094, "lo": 0.0843, "hi": 0.089}, {"owned": true, "parallel": false, "n": 100, "chunks": 1, "total": 0.0501, "schedule": 0.0288, "lo": 0.0478, "hi": 0.052}, {"owned": false, "parallel": false, "n": 1000, "chunks": 8, "total": 0.7323, "schedule": 0.0106, "lo": 0.7276, "hi": 0.7584}, {"owned": true, "parallel": false, "n": 1000, "chunks": 8, "total": 0.2301, "schedule": 0.0313, "lo": 0.2253, "hi": 0.2368}, {"owned": false, "parallel": false, "n": 10000, "chunks": 79, "total": 7.0059, "schedule": 0.0124, "lo": 6.9867, "hi": 7.0071}, {"owned": true, "parallel": false, "n": 10000, "chunks": 79, "total": 1.8245, "schedule": 0.0325, "lo": 1.819, "hi": 1.832}, {"owned": false, "parallel": false, "n": 100000, "chunks": 782, "total": 70.0021, "schedule": 0.0326, "lo": 69.4074, "hi": 70.4135}, {"owned": true, "parallel": false, "n": 100000, "chunks": 782, "total": 17.7147, "schedule": 0.0351, "lo": 17.4953, "hi": 18.1527}]}, "code": {"direct": "/// <summary>지금 프로젝트 Ops처럼 EntityManager로 대상 체력을 바로 고친다.<\/summary>\npublic static class DamageOps\n{\n    public static void Hit(EntityManager em, Entity target, int amount)\n    {\n        var health = em.GetComponentData<Health>(target);\n        health.Value -= amount;\n        em.SetComponentData(target, health);\n    }\n}\n\n[DisableAutoCreation]\npublic partial struct DirectCallSystem : ISystem\n{\n    EntityQuery _attackers;\n\n    public void OnCreate(ref SystemState state)\n    {\n        _attackers = SystemAPI.QueryBuilder().WithAll<Attacker>().Build();\n    }\n\n    public void OnUpdate(ref SystemState state)\n    {\n        var attackers = _attackers.ToComponentDataArray<Attacker>(Allocator.Temp);\n        foreach (var a in attackers)\n            DamageOps.Hit(state.EntityManager, a.Target, a.Damage);\n    }\n}", "request": "[BurstCompile(CompileSynchronously = true)]\npublic partial struct SendRequestJob : IJobEntity\n{\n    public EntityCommandBuffer.ParallelWriter Commands;\n    public EntityArchetype RequestType;\n\n    void Execute([ChunkIndexInQuery] int key, in Attacker attacker)\n    {\n        var request = Commands.CreateEntity(key, RequestType);\n        Commands.SetComponent(key, request, new DamageRequest { Target = attacker.Target, Amount = attacker.Damage });\n    }\n}\n\n[BurstCompile(CompileSynchronously = true)]\npublic struct ApplyRequestsJob : IJob\n{\n    [ReadOnly] public NativeArray<DamageRequest> Requests;\n    public ComponentLookup<Health> Health;\n\n    public void Execute()\n    {\n        foreach (var r in Requests)\n            Health.GetRefRW(r.Target).ValueRW.Value -= r.Amount;\n    }\n}\n\n[DisableAutoCreation]\npublic partial struct RequestEntitySystem : ISystem\n{\n    EntityArchetype _requestType;\n    EntityQuery _requests;\n\n    public void OnCreate(ref SystemState state)\n    {\n        _requestType = state.EntityManager.CreateArchetype(typeof(DamageRequest));\n        _requests = SystemAPI.QueryBuilder().WithAll<DamageRequest>().Build();\n    }\n\n    public void OnUpdate(ref SystemState state)\n    {\n        var commands = new EntityCommandBuffer(Allocator.TempJob);\n        state.Dependency = new SendRequestJob { Commands = commands.AsParallelWriter(), RequestType = _requestType }\n            .ScheduleParallel(state.Dependency);\n        state.Dependency.Complete();\n\n        commands.Playback(state.EntityManager);\n        commands.Dispose();\n\n        var requests = _requests.ToComponentDataArray<DamageRequest>(Allocator.TempJob);\n        state.EntityManager.DestroyEntity(_requests);\n\n        state.Dependency = new ApplyRequestsJob { Requests = requests, Health = SystemAPI.GetComponentLookup<Health>() }\n            .Schedule(state.Dependency);\n        state.Dependency.Complete();\n        requests.Dispose();\n    }\n}", "buffer": "[BurstCompile(CompileSynchronously = true)]\npublic partial struct SendToBufferJob : IJobEntity\n{\n    public EntityCommandBuffer.ParallelWriter Commands;\n\n    void Execute([ChunkIndexInQuery] int key, in Attacker attacker)\n    {\n        Commands.AppendToBuffer(key, attacker.Target, new DamageEvent { Amount = attacker.Damage });\n    }\n}\n\n[BurstCompile(CompileSynchronously = true)]\npublic partial struct ApplyBufferJob : IJobEntity\n{\n    void Execute(ref Health health, DynamicBuffer<DamageEvent> events)\n    {\n        foreach (var e in events)\n            health.Value -= e.Amount;\n        events.Clear();\n    }\n}\n\n[DisableAutoCreation]\npublic partial struct TargetBufferSystem : ISystem\n{\n    public void OnUpdate(ref SystemState state)\n    {\n        var commands = new EntityCommandBuffer(Allocator.TempJob);\n        state.Dependency = new SendToBufferJob { Commands = commands.AsParallelWriter() }.ScheduleParallel(state.Dependency);\n        state.Dependency.Complete();\n\n        commands.Playback(state.EntityManager);\n        commands.Dispose();\n\n        state.Dependency = new ApplyBufferJob().ScheduleParallel(state.Dependency);\n        state.Dependency.Complete();\n    }\n}", "queue": "[BurstCompile(CompileSynchronously = true)]\npublic partial struct SendToQueueJob : IJobEntity\n{\n    public NativeQueue<Damage>.ParallelWriter Queue;\n\n    void Execute(in Attacker attacker)\n    {\n        Queue.Enqueue(new Damage { Target = attacker.Target, Amount = attacker.Damage });\n    }\n}\n\n[BurstCompile(CompileSynchronously = true)]\npublic struct ApplyQueueJob : IJob\n{\n    public NativeQueue<Damage> Queue;\n    public ComponentLookup<Health> Health;\n\n    public void Execute()\n    {\n        while (Queue.TryDequeue(out var d))\n            Health.GetRefRW(d.Target).ValueRW.Value -= d.Amount;\n    }\n}\n\n[DisableAutoCreation]\npublic partial struct NativeQueueSystem : ISystem\n{\n    NativeQueue<Damage> _queue;\n\n    public void OnCreate(ref SystemState state) => _queue = new NativeQueue<Damage>(Allocator.Persistent);\n\n    public void OnDestroy(ref SystemState state) => _queue.Dispose();\n\n    public void OnUpdate(ref SystemState state)\n    {\n        state.Dependency = new SendToQueueJob { Queue = _queue.AsParallelWriter() }.ScheduleParallel(state.Dependency);\n        state.Dependency.Complete();\n\n        state.Dependency = new ApplyQueueJob { Queue = _queue, Health = SystemAPI.GetComponentLookup<Health>() }\n            .Schedule(state.Dependency);\n        state.Dependency.Complete();\n    }\n}", "stream": "[BurstCompile(CompileSynchronously = true)]\npublic struct SendToStreamJob : IJobChunk\n{\n    [ReadOnly] public ComponentTypeHandle<Attacker> AttackerType;\n    public NativeStream.Writer Stream;\n\n    public void Execute(in ArchetypeChunk chunk, int unfilteredChunkIndex, bool useEnabledMask, in v128 chunkEnabledMask)\n    {\n        var attackers = chunk.GetNativeArray(ref AttackerType);\n        Stream.BeginForEachIndex(unfilteredChunkIndex);\n        for (int i = 0; i < chunk.Count; i++)\n            Stream.Write(new Damage { Target = attackers[i].Target, Amount = attackers[i].Damage });\n        Stream.EndForEachIndex();\n    }\n}\n\n[BurstCompile(CompileSynchronously = true)]\npublic struct ApplyStreamJob : IJob\n{\n    public NativeStream.Reader Stream;\n    public ComponentLookup<Health> Health;\n\n    public void Execute()\n    {\n        for (int i = 0; i < Stream.ForEachCount; i++)\n        {\n            int count = Stream.BeginForEachIndex(i);\n            for (int j = 0; j < count; j++)\n            {\n                var d = Stream.Read<Damage>();\n                Health.GetRefRW(d.Target).ValueRW.Value -= d.Amount;\n            }\n            Stream.EndForEachIndex();\n        }\n    }\n}\n\n[DisableAutoCreation]\npublic partial struct NativeStreamSystem : ISystem\n{\n    EntityQuery _attackers;\n\n    public void OnCreate(ref SystemState state)\n    {\n        _attackers = SystemAPI.QueryBuilder().WithAll<Attacker>().Build();\n    }\n\n    public void OnUpdate(ref SystemState state)\n    {\n        var stream = new NativeStream(_attackers.CalculateChunkCountWithoutFiltering(), Allocator.TempJob);\n        state.Dependency = new SendToStreamJob\n        {\n            AttackerType = SystemAPI.GetComponentTypeHandle<Attacker>(true),\n            Stream = stream.AsWriter(),\n        }.ScheduleParallel(_attackers, state.Dependency);\n        state.Dependency.Complete();\n\n        state.Dependency = new ApplyStreamJob { Stream = stream.AsReader(), Health = SystemAPI.GetComponentLookup<Health>() }\n            .Schedule(state.Dependency);\n        state.Dependency.Complete();\n        stream.Dispose();\n    }\n}", "map": "[BurstCompile(CompileSynchronously = true)]\npublic partial struct SendToMapJob : IJobEntity\n{\n    public NativeParallelMultiHashMap<Entity, int>.ParallelWriter Map;\n\n    void Execute(in Attacker attacker)\n    {\n        Map.Add(attacker.Target, attacker.Damage);\n    }\n}\n\n[BurstCompile(CompileSynchronously = true)]\npublic partial struct ApplyMapJob : IJobEntity\n{\n    [ReadOnly] public NativeParallelMultiHashMap<Entity, int> Map;\n\n    void Execute(Entity entity, ref Health health)\n    {\n        if (!Map.TryGetFirstValue(entity, out var amount, out var it))\n            return;\n        do health.Value -= amount;\n        while (Map.TryGetNextValue(out amount, ref it));\n    }\n}\n\n[DisableAutoCreation]\npublic partial struct AggregateMapSystem : ISystem\n{\n    NativeParallelMultiHashMap<Entity, int> _map;\n    EntityQuery _attackers;\n\n    public void OnCreate(ref SystemState state)\n    {\n        _map = new NativeParallelMultiHashMap<Entity, int>(1024, Allocator.Persistent);\n        _attackers = SystemAPI.QueryBuilder().WithAll<Attacker>().Build();\n    }\n\n    public void OnDestroy(ref SystemState state) => _map.Dispose();\n\n    public void OnUpdate(ref SystemState state)\n    {\n        _map.Clear();\n        int count = _attackers.CalculateEntityCount();\n        if (_map.Capacity < count)\n            _map.Capacity = count;\n        state.Dependency = new SendToMapJob { Map = _map.AsParallelWriter() }.ScheduleParallel(state.Dependency);\n        state.Dependency.Complete();\n\n        state.Dependency = new ApplyMapJob { Map = _map }.ScheduleParallel(state.Dependency);\n        state.Dependency.Complete();\n    }\n}", "enable": "[BurstCompile(CompileSynchronously = true)]\npublic partial struct MarkHitJob : IJobEntity\n{\n    [NativeDisableParallelForRestriction] public ComponentLookup<Hit> Hit;\n\n    void Execute(in Attacker attacker)\n    {\n        Hit.SetComponentEnabled(attacker.Target, true);\n    }\n}\n\n[BurstCompile(CompileSynchronously = true)]\npublic partial struct ApplyHitJob : IJobEntity\n{\n    void Execute(ref Health health, EnabledRefRW<Hit> hit)\n    {\n        if (!hit.ValueRO)\n            return;\n        health.Value -= 1;\n        hit.ValueRW = false;\n    }\n}\n\n[DisableAutoCreation]\npublic partial struct EnableableSystem : ISystem\n{\n    public void OnUpdate(ref SystemState state)\n    {\n        state.Dependency = new MarkHitJob { Hit = SystemAPI.GetComponentLookup<Hit>() }.ScheduleParallel(state.Dependency);\n        state.Dependency.Complete();\n\n        state.Dependency = new ApplyHitJob().ScheduleParallel(state.Dependency);\n        state.Dependency.Complete();\n    }\n}"}, "finding": "1천 건까지는 어떤 방법이든 0.1ms 안쪽이라 속도로 고를 일이 아니에요. 갈리는 건 두 가지예요. 10만 건이면 메인 스레드를 거치는 방법(지금 방식 3.3ms, 요청 엔티티 3.8ms)만 크게 늘고, 다른 잡이 돌고 있으면 요청 엔티티의 ECB 재생은 상관없는 잡까지 다 기다려요.", "syncLead": "약 2ms 걸리는 잡 하나를 걸어 둔 채 각 방법을 돌렸어요. 지금 방식은 그 잡이 체력을 읽는 중이면 끝날 때까지 기다려요. 요청 엔티티는 ECB 재생이 구조 변경이라 상관없는 잡이어도 다 기다려요. 큐는 잡을 이어 걸기만 해서 메인 스레드가 바로 돌아와요.", "comboLead": "메모에 적은 조합을 실측과 맞춰 봤어요. 지금 게임은 한 프레임 요청이 수십 건 이하라, 속도보다 구조와 기다림(싱크 포인트)이 기준이에요.", "combo": [{"what": "플레이어 명령·턴 사건·Lua 훅 계기 (한 프레임 수십 건)", "pick": "1 요청 엔티티", "why": "100건에 0.04ms예요. 엔티티 창에 보이고 담당이 분명해요. 다만 재생이 모든 잡을 기다리니, 재생은 프레임에 한 번 정해진 자리(ECB 시스템)에서만 해요."}, {"what": "자기 엔티티 상태 표시 (죽는 중, 지침 등)", "pick": "5 켜고 끄기", "why": "구조 변경이 없어요. 자기 엔티티만 켜면 원자 연산이 몰리지도 않아요."}, {"what": "여러 곳에서 한 대상으로 몰리는 쓰기 (피해, 타일 점유), 수천 건 이상", "pick": "3b NativeStream", "why": "10만 건 0.55ms이고 메인 스레드를 안 써요. 읽는 순서가 매번 같아 턴 결과가 재현돼요. 적용까지 병렬로 나눠야 할 만큼 커지면 4 해시맵을 봐요."}, {"what": "피할 것", "pick": "지금 방식 (Ops 바로 호출)", "why": "적은 건수에선 가장 빠르지만, 도는 잡이 그 데이터를 읽고 있으면 호출마다 기다리고(실측 2.0ms), 누가 어디서 고치는지 숨어요."}], "notes": {"direct": "빌드에선 1천 건 30µs로 가장 빨라요. 잡을 거는 비용(약 20µs)이 없어서예요. 대신 전부 메인 스레드라 10만 건이면 메인 스레드 혼자 3.3ms를 써요.", "request": "10만 건 3.8ms 중 ECB 재생 2.7ms, 꺼내고 지우기 0.46ms가 메인 스레드예요. 비용은 잡이 아니라 구조 변경에서 나와요.", "buffer": "보내기도 ECB를 거쳐서 10만 건이면 ECB 재생이 1.3ms(메인)예요. 적용은 대상 1,000개를 병렬로 0.05ms.", "queue": "10만 건 0.54ms 중 0.47ms가 꺼내서 적용하는 잡 1개예요. 넣기는 병렬이라 0.06ms.", "stream": "비용은 큐와 거의 같아요(10만 건 0.55ms). 읽는 순서가 매번 같다는 점만 달라요.", "map": "10만 건을 키 1,000개에 넣느라 모으기에서 원자 연산이 몰려요(1.36ms). 실행마다 0.8~1.8ms로 흔들렸어요.", "enable": "같은 대상을 여러 스레드가 켜느라 CAS가 몰려 10만 건이면 2.2ms예요. 켜기 전에 이미 켜졌는지 먼저 보면 줄일 여지가 있어요(안 재 봄)."}, "growthCap": {"player": "10만 건에서 NativeQueue·NativeStream이 0.5ms대로 가장 빨라요. 해시맵과 켜고 끄기는 대상 1,000개에 원자 연산이 몰려 1.6~2.3ms이고, 실행마다 0.8~2.4ms로 흔들렸어요.", "editor": "에디터는 안전 검사 때문에 지금 방식이 10만 건에 17.8ms로 한 프레임을 넘어요. 빌드에선 3.3ms예요."}, "notesList": ["상황: 때리는 엔티티 N개가 대상 1,000개 중 하나를 골라 1~5 피해를 보내요. 매번 체력 합이 줄어든 만큼 맞는지 확인했고 모두 맞았어요.", "빌드는 IL2CPP 릴리스(안전 검사 꺼짐)로 4번 실행했어요. 실행마다 31번 잰 중앙값을 내고, 그 4개의 중앙값을 썼어요. 에디터는 1번 실행이에요.", "단계마다 Complete()로 기다려 시간을 나눴어요. 실제로는 잡을 이어 걸어서 잡 쪽 시간은 이보다 조금 짧아요.", "위쪽 측정엔 다른 잡이 없어요. 다른 잡이 돌 때의 기다림은 '다른 잡이 돌고 있을 때'에 따로 쟀어요(1천 건, 바쁜 잡 약 2ms).", "주인 정하기 실험은 엔티티 100~10만 개, 시스템 4개로 쟀어요. 코어가 적은 모바일에선 병렬 잡이 코어를 더 빨리 채워서 병렬 잡의 이득 구간이 더 좁고, 잡 하나씩 도는 경우의 이득은 코어 수까지예요.", "지금 방식은 Burst 없이 관리 코드로 돌렸어요(지금 Ops와 같음). 나머지 잡은 모두 Burst예요.", "버퍼·해시맵·켜고 끄기의 적용 잡은 피해가 없어도 대상 1,000개를 다 훑어요. 대상이 늘면 그만큼 늘어요.", "켜고 끄기는 값을 못 실어서 '맞으면 1 피해'로 바꿔 쟀어요.", "데스크톱 한 대(AMD Ryzen 9 9950X3D, 16코어, 워커 15개) 결과예요. 모바일은 코어가 적고 느려서 숫자가 커져요. 방법 사이 순서와 늘어나는 모양을 보는 용도예요.", "벤치 코드는 Methods.cs(방법 일곱 가지), Sync.cs(기다림 실험), Runner.cs(측정기) 세 파일이에요. 게임 저장소와 따로 만든 Unity 6000.6 프로젝트에서 쟀어요."], "ownerLead": "결과: 빨라지긴 해요. 다만 잡 하나가 코어를 다 못 채울 때만이에요. 병렬 잡은 1천 개(청크 8개)에서 2.1배 빨랐지만, 10만 개(청크 782개)에선 잡 하나가 이미 워커 15개를 다 써서 차이가 없어요. 잡을 하나씩 돌리면 네 잡이 동시에 돌아 3~4배 빨라졌어요.", "ownerFoot": "네 시스템이 엔티티마다 같은 계산(sin 16번)을 해요. 주인 있음은 '~ 피해' 컴포넌트 4개와 Hp 반영 잡이 하나 더 있는데도 느려지지 않았어요. IL2CPP 빌드 3번 실행의 중앙값이에요. 같은 엔티티 안의 쓰기라 요청 전달 비용은 없어요. 다른 엔티티로 보내는 쓰기는 위쪽 방법 비교를 보세요."};
+{
+const M = [
+ {k:'direct',name:'지금 방식',sub:'Ops 바로 호출',idea:'고치고 싶은 쪽이 EntityManager로 남의 컴포넌트를 그 자리에서 고쳐요. 6번 "즉시 콜백"도 이 모양이에요. 지금 Ops처럼 Burst 없이 돌려요.',
+  pros:['짜기 가장 쉬움','결과가 그 자리에서 보임'],cons:['누가 어디서 고치는지 숨음','메인 스레드에서 하나씩, 병렬 불가','도는 잡이 있으면 호출마다 기다림(싱크 포인트)']},
+ {k:'request',name:'1. 요청 엔티티',sub:'쪽지를 엔티티로',idea:'"이 대상에 피해 3" 쪽지를 엔티티로 만들고, 체력 담당 시스템이 꺼내 처리한 뒤 지워요. 지금 UI 요청(Requests.Take)이 이 방식이에요.',
+  pros:['엔티티 창에 보여 디버깅 쉬움','요청 종류 = 담당 시스템이라 분명함','Lua 훅 계기로 쓰기 쉬움'],cons:['만들고 지울 때마다 구조 변경','ECB 재생·지우기가 메인 스레드']},
+ {k:'buffer',name:'2. 대상 버퍼',sub:'받은 편지함',idea:'대상에 받은 편지함(DynamicBuffer)을 달아 두고, 보내는 쪽은 ECB로 거기에 덧붙여요. 적용은 대상마다 병렬로 해요.',
+  pros:['적용이 대상별 병렬','엔티티를 만들지 않음'],cons:['남의 버퍼엔 병렬 잡에서 직접 못 써서 ECB 재생(메인)을 거침','대상마다 버퍼 메모리','피해가 없어도 대상 전체를 훑음']},
+ {k:'queue',name:'3a. NativeQueue',sub:'MPSC 큐',idea:'여러 잡이 큐에 넣고, 잡 하나가 꺼내 적용해요. 한 대상에 여러 피해가 몰리니 적용은 하나가 맡아요.',
+  pros:['구조 변경 없음','처음부터 끝까지 Burst 잡'],cons:['꺼내는 순서가 매번 다를 수 있음','적용은 잡 1개','엔티티 창에 안 보임']},
+ {k:'stream',name:'3b. NativeStream',sub:'칸마다 하나',idea:'청크 번호마다 칸이 따로 있어 칸마다 쓰는 쪽이 하나예요. 번호 순서로 읽으니 결과 순서가 매번 같아요.',
+  pros:['순서가 매번 같음','구조 변경 없음','원자 연산이 거의 없음'],cons:['칸 수를 미리 정해야 함','IJobChunk로 짜야 함','적용은 잡 1개']},
+ {k:'map',name:'4. 해시맵 합치기',sub:'대상별로 모으기',idea:'대상 엔티티를 키로 피해를 모은 뒤, 대상마다 병렬로 자기 몫만 꺼내 적용해요. 시티즈: 스카이라인 2 피해 처리와 같은 모양이에요.',
+  pros:['적용까지 병렬','한 대상에 몰려도 안전'],cons:['맵 용량 관리와 매 프레임 비우기','같은 키 안의 순서는 정해지지 않음','피해가 없어도 대상 전체를 훑음']},
+ {k:'enable',name:'5. 켜고 끄기',sub:'Enableable',idea:'대상에 미리 붙여 둔 Hit 표시를 켜기만 해요. 켜기는 원자 연산(CAS)이라 여러 스레드가 같은 청크를 켜도 안전해요. 값을 못 실어서 여기선 "맞으면 1 피해"로 쟀어요.',
+  pros:['구조 변경 없음','보내기·적용 모두 병렬'],cons:['켜짐/꺼짐뿐, "피해 3" 같은 값은 못 실음','미리 붙여 둬야 함']},
+];
+const byK = Object.fromEntries(M.map(m=>[m.k,m]));
+const SIZES = [10,100,1000,10000,100000];
+const ENVS = Object.keys(DATA.runs);
+let env = ENVS[0], n = 100000;
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fmtN = v => v.toLocaleString('ko-KR');
+const fmtMs = v => v>=100? v.toFixed(0)+'ms' : v>=10? v.toFixed(1)+'ms' : v>=0.1? v.toFixed(2)+'ms' : (+(v*1000).toFixed(v<0.01?1:0))+'µs';
+const tick = v => v>=1? (+v.toFixed(0))+'ms' : (+(v*1000).toFixed(1))+'µs';
+const row = (e,k,size) => DATA.runs[e].results.find(r=>r.method===k&&r.n===size);
+const kind = name => name.includes('메인')? 'main' : name.includes('병렬')? 'job' : 'one';
+const color = {main:'var(--hot)',job:'var(--job)',one:'var(--one)'};
+
+$('segN').innerHTML = SIZES.map(s=>`<button type="button" id="n${s}" data-n="${s}">${s>=1000? (s/1000)+'천'.replace('10천','1만').replace('100천','10만') : s}</button>`).join('');
+for (const b of $('segN').querySelectorAll('button')) b.textContent = ({10:'10',100:'100',1000:'1천',10000:'1만',100000:'10만'})[b.dataset.n];
+$('segEnv').innerHTML = ENVS.map(e=>`<button type="button" id="env-${e}" data-e="${e}">${esc(DATA.runs[e].label)}</button>`).join('');
+$('segN').addEventListener('click',ev=>{const b=ev.target.closest('button'); if(b){n=+b.dataset.n; render();}});
+$('segEnv').addEventListener('click',ev=>{const b=ev.target.closest('button'); if(b){env=b.dataset.e; render();}});
+
+const scaleSvg = $('scale');
+function drawScale(){
+  const W = scaleSvg.clientWidth || 800, pad = 16;
+  const rs = M.map(m=>({m,r:row(env,m.k,n)})).filter(x=>x.r);
+  const lo = -4, hi = 2;
+  const X = v => pad + (Math.log10(Math.max(v,1e-4))-lo)/(hi-lo)*(W-2*pad);
+  const sorted = [...rs].sort((a,b)=>a.r.total-b.r.total);
+  const lanes = []; const laneH = 20;
+  const placed = sorted.map(x=>{
+    const label = `${x.m.name} ${fmtMs(x.r.total)}`;
+    const w = label.length*7.4+10, cx = X(x.r.total);
+    let left = Math.min(Math.max(cx - 4, pad), W - pad - w);
+    let lane = lanes.findIndex(end=>end < left-6);
+    if (lane<0){lane = lanes.length; lanes.push(0);}
+    lanes[lane] = left + w;
+    return {...x,label,cx,left,lane};
+  });
+  const top = 8, axisY = top + lanes.length*laneH + 26, H = axisY + 40;
+  scaleSvg.setAttribute('viewBox',`0 0 ${W} ${H}`); scaleSvg.style.height = H+'px';
+  const best = sorted[0];
+  let s = '';
+  const frame = X(16.67);
+  s += `<rect x="${frame}" y="${top}" width="${W-pad-frame}" height="${axisY-top}" fill="var(--hot)" opacity=".08"/>`;
+  s += `<text x="${frame+6}" y="${axisY-8}" font-size="12" fill="var(--hot)">60fps 한 프레임 16.7ms 넘음</text>`;
+  s += `<line x1="${pad}" y1="${axisY}" x2="${W-pad}" y2="${axisY}" stroke="currentColor"/>`;
+  for (let e=lo; e<=hi; e++){
+    for (let k=1;k<10;k++){ const v=k*10**e; if (Math.log10(v)>hi) break; const x=X(v);
+      s += `<line x1="${x}" y1="${axisY}" x2="${x}" y2="${axisY+(k===1?12:5)}" stroke="currentColor" opacity="${k===1?1:.5}"/>`; }
+    s += `<text x="${X(10**e)}" y="${axisY+28}" font-size="12" text-anchor="${e===lo?'start':e===hi?'end':'middle'}" fill="currentColor">${tick(10**e)}</text>`;
+  }
+  for (const p of placed){
+    const y = top + p.lane*laneH + 14, hot = p===placed[0] || p.m.k==='direct';
+    const c = p.m.k==='direct' ? 'var(--hot)' : 'currentColor';
+    s += `<line x1="${p.cx}" y1="${y+4}" x2="${p.cx}" y2="${axisY}" stroke="${c}" stroke-width="${p.m.k==='direct'?2:1}" opacity="${p.m.k==='direct'?1:.55}"/>`;
+    s += `<circle cx="${p.cx}" cy="${axisY}" r="4" fill="${c}"/>`;
+    s += `<text x="${p.left}" y="${y}" font-size="13" fill="${c}" font-weight="${p===placed[0]?600:400}">${esc(p.label)}</text>`;
+  }
+  scaleSvg.innerHTML = s;
+  scaleSvg.style.color = 'var(--ink)';
+  $('rN').textContent = fmtN(n)+'건';
+  $('rBest').textContent = fmtMs(best.r.total);
+  $('rBestName').textContent = '가장 빠름: '+best.m.name;
+  $('rNow').textContent = fmtMs(row(env,'direct',n).total);
+}
+
+function drawRows(){
+  const rs = M.map(m=>({m,r:row(env,m.k,n)})).filter(x=>x.r);
+  const max = Math.max(...rs.map(x=>x.r.total));
+  $('rows').innerHTML = rs.map(({m,r})=>{
+    const segs = r.phases.map(p=>`<i style="width:${p.ms/max*100}%;background:${color[kind(p.name)]}" title="${esc(p.name)} ${fmtMs(p.ms)}"></i>`).join('');
+    const ph = r.phases.map(p=>{const t=`${esc(p.name)} ${fmtMs(p.ms)}`; return kind(p.name)==='main'?`<em>${t}</em>`:t;}).join(' · ');
+    const bad = r.ok? '' : ' <em>결과 틀림</em>';
+    return `<div class="row"><div class="nm">${esc(m.name)}<small>${esc(m.sub)}</small></div><div class="bar">${segs}</div><div class="t">${fmtMs(r.total)}</div><div class="ph">${ph}${bad}</div></div>`;
+  }).join('');
+}
+
+const linesSvg = $('lines');
+function drawLines(){
+  const W = linesSvg.clientWidth || 800, H = Math.max(300, Math.min(440, W*0.55));
+  const L = 54, R = 150, T = 14, B = 40;
+  const all = DATA.runs[env].results.map(r=>r.total);
+  const lo = Math.floor(Math.log10(Math.min(...all))), hi = Math.ceil(Math.log10(Math.max(...all)));
+  const X = v => L + (Math.log10(v)-1)/(5-1)*(W-L-R);
+  const Y = v => T + (1-(Math.log10(v)-lo)/(hi-lo))*(H-T-B);
+  let s = '';
+  for (let e=lo;e<=hi;e++){ const y=Y(10**e); s += `<line x1="${L}" y1="${y}" x2="${W-R}" y2="${y}" stroke="currentColor" opacity=".15"/><text x="${L-8}" y="${y+4}" font-size="12" text-anchor="end" fill="currentColor">${tick(10**e)}</text>`; }
+  for (const v of SIZES){ const x=X(v); s += `<text x="${x}" y="${H-12}" font-size="12" text-anchor="middle" fill="currentColor">${({10:'10',100:'100',1000:'1천',10000:'1만',100000:'10만'})[v]}건</text>`; }
+  const f = Y(16.67); s += `<line x1="${L}" y1="${f}" x2="${W-R}" y2="${f}" stroke="var(--hot)" stroke-dasharray="5 4"/><text x="${L+6}" y="${f-6}" font-size="12" fill="var(--hot)">16.7ms (60fps 한 프레임)</text>`;
+  const ends = [];
+  for (const m of M){
+    const pts = SIZES.map(v=>row(env,m.k,v)).filter(Boolean).map(r=>[X(r.n),Y(r.total)]);
+    const c = m.k==='direct' ? 'var(--hot)' : 'currentColor';
+    s += `<polyline points="${pts.map(p=>p.join(',')).join(' ')}" fill="none" stroke="${c}" stroke-width="${m.k==='direct'?2.5:1.4}" opacity="${m.k==='direct'?1:.75}"/>`;
+    s += pts.map(p=>`<circle cx="${p[0]}" cy="${p[1]}" r="2.6" fill="${c}"/>`).join('');
+    const last = pts[pts.length-1]; ends.push({m,y:last[1],x:last[0],c});
+  }
+  ends.sort((a,b)=>a.y-b.y);
+  for (let i=1;i<ends.length;i++) if (ends[i].y-ends[i-1].y<15) ends[i].y = ends[i-1].y+15;
+  for (const e of ends) s += `<text x="${e.x+8}" y="${e.y+4}" font-size="12" fill="${e.c}">${esc(e.m.name)}</text>`;
+  linesSvg.setAttribute('viewBox',`0 0 ${W} ${H}`); linesSvg.style.height = H+'px';
+  linesSvg.innerHTML = s;
+}
+
+function drawCards(){
+  $('cards').innerHTML = M.map(m=>{
+    const a = row(env,m.k,1000), b = row(env,m.k,100000);
+    return `<article class="mcard" id="m-${m.k}">
+<div><div class="head"><h3>${esc(m.name)}</h3><span class="num">${esc(m.sub)}</span></div>
+<p style="margin-top:8px">${esc(m.idea)}</p>
+<div class="pc"><div><h4>좋은 점</h4><ul>${m.pros.map(x=>`<li>${esc(x)}</li>`).join('')}</ul></div><div><h4>아쉬운 점</h4><ul>${m.cons.map(x=>`<li>${esc(x)}</li>`).join('')}</ul></div></div>
+<p class="meas">1천 건 <b>${fmtMs(a.total)}</b> · 10만 건 <b>${fmtMs(b.total)}</b> <span class="dim small">(${esc(DATA.runs[env].label)})</span></p>
+${DATA.notes[m.k]? `<p class="small">${esc(DATA.notes[m.k])}</p>`:''}</div>
+<div class="codebox"><button type="button" id="copy-${m.k}" data-k="${m.k}">복사</button><pre><code>${esc(DATA.code[m.k])}</code></pre></div>
+</article>`;}).join('');
+}
+$('cards').addEventListener('click',async ev=>{
+  const b = ev.target.closest('button[data-k]'); if(!b) return;
+  try { await navigator.clipboard.writeText(DATA.code[b.dataset.k]); b.textContent='복사됨'; }
+  catch { b.textContent='복사 안 됨'; }
+  setTimeout(()=>b.textContent='복사',1500);
+});
+
+function drawSync(){
+  const sy = DATA.runs[env].sync;
+  if (!sy){ $('syncGroups').innerHTML = '<p class="dim">이 환경엔 이 측정이 없어요.</p>'; return; }
+  const groups = [['health','체력(Health)을 읽는 잡이 도는 중'],['other','체력과 상관없는 잡이 도는 중']];
+  const names = {direct:'지금 방식',request:'1. 요청 엔티티',queue:'3a. NativeQueue'};
+  const max = Math.max(...sy.rows.map(r=>Math.max(r.blocked,r.busyAlone)));
+  $('syncGroups').innerHTML = groups.map(([g,title])=>{
+    const rs = sy.rows.filter(r=>r.busy===g);
+    const busy = rs[0].busyAlone;
+    return `<figure><h3 style="font-size:16px">${title}</h3>
+<div class="rows" style="margin-top:12px">${rs.map(r=>{
+      const waited = r.blocked > busy*0.4;
+      return `<div class="row" style="grid-template-columns:minmax(0,130px) minmax(0,1fr) 76px"><div class="nm">${names[r.pipeline]}</div><div class="bar" style="position:relative"><i style="width:${r.blocked/max*100}%;background:${waited?'var(--hot)':'var(--job)'}"></i><b style="position:absolute;left:${busy/max*100}%;top:-3px;bottom:-3px;border-left:2px dashed currentColor"></b></div><div class="t">${fmtMs(r.blocked)}</div><div class="ph">${waited?'<em>기다림</em>':'안 기다림'}${r.ok?'':' · <em>결과 틀림</em>'}</div></div>`;}).join('')}</div>
+<figcaption>점선이 그 잡 혼자 걸린 시간(${fmtMs(busy)})이에요.</figcaption></figure>`;
+  }).join('');
+  $('syncLead').textContent = DATA.syncLead || '';
+  $('syncFoot').textContent = `${fmtN(sy.n)}건 기준. 각 방법의 시스템 Update를 부른 뒤 돌아올 때까지 메인 스레드가 묶인 시간이에요. 큐는 적용 잡이 워커에서 그 잡 뒤에 이어 돌아요.`;
+}
+
+function drawOwner(){
+  const o = DATA.owner; if (!o) return;
+  const nm = {100:'100개',1000:'1천 개',10000:'1만 개',100000:'10만 개'};
+  const groups = [[true,'병렬 잡 (ScheduleParallel)'],[false,'잡 하나씩 (Schedule)']];
+  $('ownerGroups').innerHTML = groups.map(([par,title])=>{
+    const rs = o.rows.filter(r=>r.parallel===par);
+    const sizes = [...new Set(rs.map(r=>r.n))];
+    return `<figure><h3 style="font-size:16px">${title}</h3><div class="rows" style="margin-top:10px">${sizes.map(n=>{
+      const a = rs.find(r=>r.n===n&&!r.owned), b = rs.find(r=>r.n===n&&r.owned);
+      const max = Math.max(a.total,b.total), k = a.total/b.total;
+      const verdict = k>=1.1? `<em>주인 있음이 ${k.toFixed(1)}배 빠름</em>` : k<=0.91? `주인 있음이 ${(1/k).toFixed(1)}배 느림` : '거의 같음';
+      return `<div style="display:grid;gap:4px"><div class="nm" style="font-weight:500">${nm[n]||fmtN(n)} <span class="dim small">청크 ${a.chunks}개</span></div>
+<div class="row" style="grid-template-columns:minmax(0,72px) minmax(0,1fr) 76px"><div class="small">주인 없음</div><div class="bar"><i style="width:${a.total/max*100}%;background:var(--hot)"></i></div><div class="t">${fmtMs(a.total)}</div></div>
+<div class="row" style="grid-template-columns:minmax(0,72px) minmax(0,1fr) 76px"><div class="small">주인 있음</div><div class="bar"><i style="width:${b.total/max*100}%;background:var(--job)"></i></div><div class="t">${fmtMs(b.total)}</div></div>
+<div class="small dim">${verdict}</div></div>`;}).join('')}</div></figure>`;
+  }).join('');
+  $('ownerLead').textContent = DATA.ownerLead || '';
+  $('ownerFoot').textContent = DATA.ownerFoot || '';
+}
+
+function render(){
+  for (const b of $('segN').querySelectorAll('button')) b.setAttribute('aria-pressed', +b.dataset.n===n);
+  for (const b of $('segEnv').querySelectorAll('button')) b.setAttribute('aria-pressed', b.dataset.e===env);
+  const e = DATA.runs[env].env;
+  $('envLine').textContent = `${DATA.runs[env].label} · ${e.cpu} · 코어 ${e.cores}개, 워커 스레드 ${e.workers}개 · 대상 ${fmtN(e.targets)}개 · ${e.iterations}번 잰 중앙값`;
+  drawScale(); drawRows(); drawSync(); drawLines(); drawCards();
+  $('growthCap').textContent = DATA.growthCap[env] || '';
+}
+
+drawOwner();
+$('finding').textContent = DATA.finding;
+$('comboLead').textContent = DATA.comboLead;
+$('comboRows').innerHTML = DATA.combo.map(c=>`<div><b>${esc(c.what)}</b><span><span class="pick">${esc(c.pick)}</span> ${esc(c.why)}</span></div>`).join('');
+$('notes').innerHTML = DATA.notesList.map(x=>`<li>${esc(x)}</li>`).join('');
+render();
+const ro = new ResizeObserver(()=>{drawScale(); drawLines();});
+ro.observe(scaleSvg); ro.observe(linesSvg);
+}
+</script>
+</body>
+</html>
